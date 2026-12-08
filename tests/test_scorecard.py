@@ -6,6 +6,7 @@ import pandas as pd
 import pytest
 
 from scorecard import (
+    class_cuts,
     gini,
     gini_ci,
     iv_strength,
@@ -119,3 +120,29 @@ def test_scaling_base_score_and_pdo():
     factor, offset = scaling(600, 10, 20)
     assert offset + factor * np.log(10) == pytest.approx(600)
     assert offset + factor * np.log(20) == pytest.approx(620)  # doubling the odds adds 20 points
+
+
+# --------------------------------------------------------------------------- risk classes
+def _synthetic_scores(seed=0, n=5000):
+    rng = np.random.default_rng(seed)
+    score = rng.integers(550, 700, n)
+    pd_ = 1 / (1 + np.exp((score - 560) / 20))          # higher score, lower risk
+    return score, (rng.random(n) < pd_).astype(int)
+
+
+def test_class_cuts_rising_default_rates_and_minimum_size():
+    score, y = _synthetic_scores()
+    cuts = class_cuts(score, y, n_classes=5, min_share=0.08)
+    assert len(cuts) == 4 and cuts == sorted(cuts)
+    assert all(c % 1 == 0.5 for c in cuts)                 # halfway between whole scores: no tie on a cut
+    cls = pd.cut(score, [-np.inf, *cuts, np.inf], labels=["E", "D", "C", "B", "A"])
+    t = pd.Series(y).groupby(cls, observed=False).agg(["size", "mean"])
+    assert (t["size"] >= 0.08 * len(score)).all()
+    rates = t.loc[["A", "B", "C", "D", "E"], "mean"].values
+    assert np.all(np.diff(rates) > 0)
+
+
+def test_class_cuts_fails_without_a_valid_split():
+    score = np.arange(100)
+    with pytest.raises(ValueError):
+        class_cuts(score, np.zeros(100), n_classes=5)
