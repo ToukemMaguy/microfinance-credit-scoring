@@ -42,9 +42,15 @@ End-to-end credit-risk project on short micro-loans repaid in a single instalmen
 ├── notebooks/
 │   └── credit_scoring.ipynb  the full analysis, with outputs
 ├── src/
-│   └── scorecard.py          binning, WOE/IV, Gini, KS, PSI, Wilson interval, scaling
+│   ├── scorecard.py          binning, WOE/IV, Gini, KS, PSI, Wilson interval, scaling
+│   └── score.py              score(loan): scores one loan with the exported grid
+├── models/
+│   └── scorecard.json        the grid exported by the notebook: bins, WOE, points, class cut-offs
+├── app/
+│   └── streamlit_app.py      small interactive demo
 ├── tests/
-│   └── test_scorecard.py     unit tests for src/scorecard.py
+│   ├── test_scorecard.py     unit tests for src/scorecard.py
+│   └── test_score.py         tests of score(loan)
 └── reports/figures/          charts used in this README
 ```
 
@@ -53,15 +59,32 @@ End-to-end credit-risk project on short micro-loans repaid in a single instalmen
 ```bash
 pip install -r requirements.txt
 python data/generate_data.py          # optional: regenerate the data
-jupyter notebook notebooks/credit_scoring.ipynb
+jupyter notebook notebooks/credit_scoring.ipynb   # also rewrites models/scorecard.json
+streamlit run app/streamlit_app.py                # demo: score a loan and see its points
 pytest                                # run the unit tests
 ```
 
 Versions in `requirements.txt` are pinned to the ones tested (Python 3.13).
 
+## Score a loan
+
+The notebook exports its scorecard to `models/scorecard.json`; `src/score.py` reads it, so scoring needs neither the data nor the notebook.
+
+```python
+import sys; sys.path.append("src")
+from score import score
+
+score({"share_late7_prev": 0.0, "days_since_prev_maturity": 2, "amount": 200_000})
+# {'score': 643, 'risk_class': 'A', 'pd': 0.022, 'points': {...}, 'bins': {...}}
+```
+
+Use `None` for an unknown value (a first loan has no repayment history). The Streamlit demo shows the points behind each score:
+
+<p align="center"><img src="reports/figures/streamlit_demo.png" width="80%"></p>
+
 ## Tools
 
-Python · pandas · NumPy · statsmodels · scikit-learn · Matplotlib · Jupyter
+Python · pandas · NumPy · statsmodels · scikit-learn · Matplotlib · Jupyter · Streamlit
 
 ## Author
 
