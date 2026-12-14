@@ -11,9 +11,10 @@ End-to-end credit-risk project on short micro-loans repaid in a single instalmen
 | Data | 26,970 loans to 3,600 customers, 12 branches, 64,618 ledger transactions (2023–2025) |
 | Target | repaid **7+ days late** (5.5% of observable loans) |
 | Snapshots vs. ledger | month-end portfolio extracts see only **45%** of the late payments found in the ledger (622 of 1,396) |
-| Model | WOE logistic regression on 3 variables known at application time |
-| Out-of-time test | **Gini 0.46** (95% CI 0.37–0.54), KS 0.36, population stability PSI 0.03 |
-| Business use | risk class E = 26% of loans but **57% of late payments** (13.7% default rate vs. 3.7% for the others) |
+| Model | WOE logistic regression on 6 variables known at application time, including the branch (grouped in 3 risk levels) |
+| Out-of-time test | **Gini 0.50** (95% CI 0.43–0.58), KS 0.38, population stability PSI 0.02 |
+| Risk classes | default rate rises steadily from A to E on the test set: **0.8% · 2.5% · 3.6% · 5.8% · 24.6%** |
+| Business use | risk class E = 12% of loans but **49% of late payments** (24.6% default rate vs. 3.7% for the others) |
 | Early warning | **no false alarm in 76 weeks**; a portfolio-wide shock detected 14 days after the first affected maturity |
 
 <p align="center">
@@ -25,12 +26,16 @@ End-to-end credit-risk project on short micro-loans repaid in a single instalmen
 ## Approach
 
 1. **Exact target from the ledger.** A loan is settled on the first day cumulative principal repaid reaches 99.9% of the amount; days late = settlement date − maturity date. Loans still open at the extraction date are censored (late by at least the time elapsed). Only loans with 45 days of hindsight are modelled.
-2. **Leakage-free features.** For each loan, the customer's history is rebuilt *as it was known on the booking date*: worst delay on the last 3 loans, share of previous loans repaid 7+ days late, days since the previous maturity, number of previous loans, term, amount.
+2. **Leakage-free features.** For each loan, the customer's history is rebuilt *as it was known on the booking date*: worst delay on the last 3 loans, share of previous loans repaid 7+ days late, delay on the last loan, days since the previous maturity, average gap between settling a loan and the next request, number of previous loans, term, amount, and the branch, grouped in three risk levels learnt on the training period.
 3. **Binning, WOE and IV** learnt on the training period only, with business-meaningful bin edges (0 / 1–6 / 7+ days late).
 4. **Logistic regression** with variable selection on IV, redundancy (|correlation| > 0.6), significance and coefficient sign.
 5. **Out-of-time validation**: Gini with a bootstrap confidence interval, KS, calibration by decile, PSI.
-6. **Scorecard**: points scaled so that 600 points = 10 goods per bad and +20 points double the odds; five risk classes A–E.
+6. **Scorecard**: points scaled so that 600 points = 10 goods per bad and +20 points double the odds; five risk classes A–E. The class cut-offs are not quintiles (with equal-sized classes, A to C had the same default rate): they are chosen on the training period so that each class holds at least 8% of loans and neighbouring classes are as far apart as possible.
 7. **Early-warning indicator**: weekly share of loans repaid 7+ days late among those that matured over the last 30 days, with a Wilson confidence interval and two alert levels. A shock common to all customers is excluded from model training: no individual score can predict it, but this indicator catches it.
+
+## A note on the branch variable
+
+The branch group adds about 0.04 of Gini out of time, and branches differ in risk by construction in these synthetic data. On real data, scoring a customer on where they borrow needs a **governance justification** before use: the branch may stand for the local economy, a loan officer's practice or a past collection campaign, and it penalises every customer of a branch for the behaviour of others. It should be documented, validated by risk management and reviewed at each re-estimation; a portfolio-level overlay is an alternative to putting it in the individual score.
 
 ## Repository
 
@@ -45,7 +50,7 @@ End-to-end credit-risk project on short micro-loans repaid in a single instalmen
 │   ├── scorecard.py          binning, WOE/IV, Gini, KS, PSI, Wilson interval, scaling
 │   └── score.py              score(loan): scores one loan with the exported grid
 ├── models/
-│   └── scorecard.json        the grid exported by the notebook: bins, WOE, points, class cut-offs
+│   └── scorecard.json        the grid exported by the notebook: bins, branch groups, WOE, points, class cut-offs
 ├── app/
 │   └── streamlit_app.py      small interactive demo
 ├── tests/
@@ -74,11 +79,12 @@ The notebook exports its scorecard to `models/scorecard.json`; `src/score.py` re
 import sys; sys.path.append("src")
 from score import score
 
-score({"share_late7_prev": 0.0, "days_since_prev_maturity": 2, "amount": 200_000})
-# {'score': 643, 'risk_class': 'A', 'pd': 0.022, 'points': {...}, 'bins': {...}}
+score({"share_late7_prev": 0.0, "last_late": 0, "days_since_prev_maturity": 2, "mean_gap_prev": 3,
+       "amount": 200_000, "branch": "BR04"})
+# {'score': 658, 'risk_class': 'A', 'pd': 0.013, 'points': {...}, 'bins': {...}}
 ```
 
-Use `None` for an unknown value (a first loan has no repayment history). The Streamlit demo shows the points behind each score:
+Use `None` for an unknown value (a first loan has no repayment history). The branch code is mapped to its risk group; a branch the model has not seen scores 0 points. The Streamlit demo shows the points behind each score:
 
 <p align="center"><img src="reports/figures/streamlit_demo.png" width="80%"></p>
 

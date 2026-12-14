@@ -1,6 +1,8 @@
 """Reusable helpers for the credit scoring notebook: binning, WOE/IV, validation metrics, scorecard points."""
 from __future__ import annotations
 
+from itertools import combinations
+
 import numpy as np
 import pandas as pd
 from sklearn.metrics import roc_auc_score, roc_curve
@@ -78,6 +80,38 @@ def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
     c = (p + z ** 2 / (2 * n)) / d
     h = z * np.sqrt(p * (1 - p) / n + z ** 2 / (4 * n ** 2)) / d
     return c - h, c + h
+
+
+# --------------------------------------------------------------------------- risk classes
+def class_cuts(score, y, n_classes: int = 5, min_share: float = 0.08, step: float = 0.02) -> list[float]:
+    """Score cut-offs (ascending, right-closed) splitting loans into n_classes risk classes.
+
+    Candidate cuts sit halfway between whole scores, at the score quantiles every `step`. Among the combinations
+    where every class holds at least `min_share` of the loans and the default rate rises strictly from the best
+    class (highest scores) to the worst, keep the one with the largest smallest ratio of default rates between
+    neighbouring classes; ties go to the largest ratio between the worst and the best class.
+    Learn it on the training set only.
+    """
+    s, y = np.asarray(score, dtype=float), np.asarray(y, dtype=float)
+    n = len(s)
+    grid = sorted(set(np.floor(np.quantile(s, np.arange(step, 1, step))) + 0.5))
+    grid = [c for c in grid if min_share <= (s <= c).mean() <= 1 - min_share]
+    best, best_key = None, None
+    for cuts in combinations(grid, n_classes - 1):
+        cls = n_classes - 1 - np.digitize(s, cuts)          # 0 = best class (highest scores)
+        size = np.bincount(cls, minlength=n_classes)
+        if size.min() < min_share * n:
+            continue
+        rate = np.bincount(cls, weights=y, minlength=n_classes) / size
+        if not np.all(np.diff(rate) > 0):
+            continue
+        ratios = rate[1:] / np.maximum(rate[:-1], 1e-9)
+        key = (round(float(ratios.min()), 3), float(rate[-1] / max(rate[0], 1e-9)))
+        if best_key is None or key > best_key:
+            best, best_key = cuts, key
+    if best is None:
+        raise ValueError("no set of cuts gives classes with strictly rising default rates")
+    return [float(c) for c in best]
 
 
 # --------------------------------------------------------------------------- scorecard scaling

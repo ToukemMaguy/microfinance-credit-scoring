@@ -1,10 +1,13 @@
 """Score a micro-loan with the scorecard exported by the notebook (models/scorecard.json).
 
     from score import score
-    score({"share_late7_prev": 0.0, "days_since_prev_maturity": 2, "amount": 200_000})
+    score({"share_late7_prev": 0.0, "last_late": 0, "days_since_prev_maturity": 2, "mean_gap_prev": 3,
+           "amount": 200_000, "branch": "BR04"})
     # -> {"score": ..., "risk_class": ..., "pd": ..., "points": {...}, "bins": {...}}
 
 A missing value (None or NaN), such as a first loan with no repayment history, falls in the "Missing" class.
+A categorical variable (the branch group) is read from its raw input (the branch code) through the exported
+branch-to-group table; a branch missing from that table, such as a new one, also falls in the "Missing" class.
 """
 from __future__ import annotations
 
@@ -52,9 +55,18 @@ class Scorecard:
     def variables(self) -> list[str]:
         return list(self.spec["variables"])
 
-    def _lookup(self, variable: str, value: Any) -> tuple[str, dict | None]:
+    @property
+    def inputs(self) -> list[str]:
+        """Keys a loan must carry: the variable itself, or the raw input of a categorical variable (e.g. 'branch')."""
+        return [v.get("input", f) for f, v in self.spec["variables"].items()]
+
+    def _lookup(self, variable: str, loan: Mapping[str, Any]) -> tuple[str, dict | None]:
         v = self.spec["variables"][variable]
-        label = bin_label(value, v["edges"])
+        if "groups" in v:
+            raw = loan[v["input"]]
+            label = MISSING if _is_missing(raw) else v["groups"].get(str(raw), MISSING)
+        else:
+            label = bin_label(loan[variable], v["edges"])
         row = next((c for c in v["classes"] if c["bin"] == label), None)  # a class unseen in training scores 0
         return label, row
 
@@ -68,12 +80,12 @@ class Scorecard:
 
     def score(self, loan: Mapping[str, Any]) -> dict:
         """Points per variable, total score, risk class (A best, E worst) and probability of a 7+ day delay."""
-        missing = [f for f in self.variables if f not in loan]
+        missing = [f for f in self.inputs if f not in loan]
         if missing:
             raise KeyError(f"missing variables: {', '.join(missing)} (use None for an unknown value)")
         points, bins, logit = {}, {}, self.spec["intercept"]
         for f in self.variables:
-            label, row = self._lookup(f, loan[f])
+            label, row = self._lookup(f, loan)
             bins[f] = label
             points[f] = row["points"] if row else 0
             logit += self.spec["variables"][f]["coef"] * (row["woe"] if row else 0.0)

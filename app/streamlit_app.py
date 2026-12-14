@@ -10,10 +10,14 @@ from score import Scorecard  # noqa: E402
 
 LABELS = {
     "share_late7_prev": "Share of previous loans repaid 7+ days late",
+    "last_late": "Days late on the last loan with a known outcome",
     "days_since_prev_maturity": "Days since the previous loan's maturity",
+    "mean_gap_prev": "Average days between settling a loan and the next request",
+    "branch_group": "Branch risk group",
     "amount": "Amount requested",
 }
 CLASS_HINT = {"A": "standard", "B": "standard", "C": "standard", "D": "monitor", "E": "act: reminder before maturity"}
+SHOWN_AS = {"share_late7_prev": "{:.0%}", "mean_gap_prev": "{:,.1f}"}
 
 sc = Scorecard.load()
 st.set_page_config(page_title="Micro-loan scorecard", layout="wide")
@@ -26,15 +30,22 @@ with left:
     st.subheader("The request")
     first_loan = st.checkbox("First loan (no repayment history)")
     if first_loan:
-        share, days = None, None
+        share, last, days, gap = None, None, None, None
     else:
         n_known = st.number_input("Previous loans with a known outcome", 1, 100, 6)
         n_late = st.number_input("... of which repaid 7+ days late", 0, int(n_known), 0)
         share = n_late / n_known
+        last = st.number_input("Days late on the last of them (0 if on time)", 0, 365, 0)
         days = st.number_input("Days since the previous loan's maturity (negative if not yet due)", -60, 720, 2)
+        gap = st.number_input("Average days between settling a loan and the next request "
+                              "(leave 0 if only one previous loan)", 0.0, 365.0, 3.0, step=0.5)
+        gap = None if n_known < 2 and gap == 0 else gap
+    groups = sc.spec["variables"]["branch_group"]["groups"]
+    branch = st.selectbox("Branch", sorted(groups), format_func=lambda b: f"{b} ({groups[b]} risk)")
     amount = st.number_input("Amount requested", 10_000, 5_000_000, 200_000, step=10_000)
 
-loan = {"share_late7_prev": share, "days_since_prev_maturity": days, "amount": amount}
+loan = {"share_late7_prev": share, "last_late": last, "days_since_prev_maturity": days, "mean_gap_prev": gap,
+        "branch": branch, "amount": amount}
 r = sc.score(loan)
 
 with right:
@@ -49,8 +60,8 @@ with right:
     st.markdown("**How the score is built**")
     rows = [{"variable": "base points", "value": "", "class": "", "points": sc.spec["base_points"]}]
     for f in sc.variables:
-        v = loan[f]
-        shown = "missing" if v is None else f"{v:.0%}" if f == "share_late7_prev" else f"{v:,.0f}"
+        v = loan[sc.spec["variables"][f].get("input", f)]
+        shown = "missing" if v is None else v if isinstance(v, str) else SHOWN_AS.get(f, "{:,.0f}").format(v)
         rows.append({"variable": LABELS[f], "value": shown, "class": r["bins"][f], "points": r["points"][f]})
     rows.append({"variable": "total", "value": "", "class": "", "points": r["score"]})
     st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
@@ -60,6 +71,10 @@ with st.expander("The full scorecard"):
         st.markdown(f"**{LABELS[f]}**")
         t = pd.DataFrame(sc.spec["variables"][f]["classes"])[["bin", "n", "bad_rate", "woe", "points"]]
         st.dataframe(t.style.format({"bad_rate": "{:.1%}", "woe": "{:+.2f}"}), hide_index=True, width="stretch")
-    cuts = sc.spec["risk_classes"]["cuts"]
-    st.markdown(f"Base points: {sc.spec['base_points']}. Classes: E up to {cuts[0]:.0f}, D up to {cuts[1]:.0f}, "
-                f"C up to {cuts[2]:.0f}, B up to {cuts[3]:.0f}, A above. 600 points = 10 goods per bad, +20 points double the odds.")
+        if f == "branch_group":
+            g = sc.spec["variables"][f]["groups"]
+            st.caption(" · ".join(f"{lvl}: {', '.join(sorted(b for b in g if g[b] == lvl))}" for lvl in ("low", "medium", "high"))
+                       + " · a new branch scores 0 points")
+    cuts = [int(c) for c in sc.spec["risk_classes"]["cuts"]]   # cuts sit halfway between whole scores
+    st.markdown(f"Base points: {sc.spec['base_points']}. Classes: E up to {cuts[0]}, D up to {cuts[1]}, "
+                f"C up to {cuts[2]}, B up to {cuts[3]}, A above. 600 points = 10 goods per bad, +20 points double the odds.")
